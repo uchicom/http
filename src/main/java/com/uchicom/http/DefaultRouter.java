@@ -276,19 +276,35 @@ public class DefaultRouter implements Router {
       }
       // 通常ファイルの場合
       long len = file.length();
-      ps.print("HTTP/1.1 200 OK\r\n");
+      String lastModified = Constants.formatter.format(file.getLastModified());
+      String ifRange = headMap.get("If-Range");
+      ByteRange range = null;
+      if (withBody && (ifRange == null || ifRange.equals(lastModified))) {
+        range = ByteRange.parse(headMap.get("Range"), len);
+      }
+      if (range != null && range.start() >= len) {
+        error("416", "Content-Range: bytes */" + len + "\r\n", outputStream);
+        return;
+      }
+
+      if (range == null) {
+        ps.print("HTTP/1.1 200 OK\r\n");
+      } else {
+        ps.print("HTTP/1.1 206 Partial Content\r\n");
+        ps.print("Content-Range: bytes " + range.start() + "-" + range.end() + "/" + len + "\r\n");
+      }
       ps.print("Date: ");
       ps.print(Constants.formatter.format(OffsetDateTime.now(ZoneOffset.UTC)));
       ps.print("\r\n");
-      ps.print("Accept-Ranges: none\r\n");
+      ps.print("Accept-Ranges: bytes\r\n");
       ps.print("Connection: close\r\n");
       if (len != 0) {
         ps.print("Content-Length: ");
-        ps.print(String.valueOf(len));
+        ps.print(range == null ? len : range.length());
         ps.print("\r\n");
       }
       ps.print("Last-Modified: ");
-      ps.print(Constants.formatter.format(file.getLastModified()));
+      ps.print(lastModified);
       ps.print("\r\n");
       ps.print("Content-Type: ");
       ps.print(file.getContentType());
@@ -296,14 +312,10 @@ public class DefaultRouter implements Router {
       ps.print("Expires: ");
       ps.print(Constants.formatter.format(file.getLastModified().plusDays(1)));
       ps.print("\r\n\r\n");
-      //			byte[] bytes = null;
-      //			if ("text/html".equals(file.getContentType())) {
-      //				bytes = new byte[2 * 1024];
-      //			} else {
-      //				bytes = new byte[64 * 1024];
-      //			}
-
-      if (withBody) {
+      if (range != null) {
+        ps.flush();
+        file.writeRange(outputStream, range);
+      } else if (withBody) {
         file.write(ps);
       }
       ps.flush();
@@ -393,6 +405,7 @@ public class DefaultRouter implements Router {
       case "411" -> "Length Required";
       case "413" -> "Payload Too Large";
       case "414" -> "URI Too Long";
+      case "416" -> "Range Not Satisfiable";
       case "431" -> "Request Header Fields Too Large";
       case "500" -> "Internal Server Error";
       case "501" -> "Not Implemented";
