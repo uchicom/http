@@ -5,6 +5,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.PrintStream;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -147,6 +148,23 @@ public class WebFile {
       }
     }
     ps.write(current.bytes);
+  }
+
+  /** リジューム時はファイル全体をメモリに読み込まず、指定された範囲だけを転送する。 */
+  void writeRange(OutputStream out, ByteRange range) throws IOException {
+    try (FileInputStream fis = new FileInputStream(file)) {
+      fis.getChannel().position(range.start());
+      long remaining = range.length();
+      byte[] buffer = new byte[8192];
+      while (remaining > 0) {
+        int read = fis.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+        if (read < 0) {
+          break;
+        }
+        out.write(buffer, 0, read);
+        remaining -= read;
+      }
+    }
   }
 
   public Properties getBasic() {

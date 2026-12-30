@@ -56,6 +56,84 @@ public class HttpProcessTest {
   }
 
   @Test
+  public void resumeDownload() throws Exception {
+    String response = execute("GET /a.html HTTP/1.1\r\nrange: bytes=2-\r\n\r\n");
+
+    assertThat(response).startsWith("HTTP/1.1 206 Partial Content\r\n");
+    assertThat(response).contains("Accept-Ranges: bytes\r\n", "Content-Range: bytes 2-3/4\r\n");
+    assertThat(response).contains("Content-Length: 2\r\n").endsWith("\r\n\r\ndy");
+  }
+
+  @Test
+  public void singleByteRanges() throws Exception {
+    assertThat(execute("GET /a.html HTTP/1.1\r\nRange: bytes=1-2\r\n\r\n"))
+        .contains("Content-Range: bytes 1-2/4\r\n")
+        .endsWith("\r\n\r\nod");
+    for (String range :
+        new String[] {"bytes=-1", "bytes=3-99", "BYTES=3-3", "bytes=3-9223372036854775808"}) {
+      assertThat(execute("GET /a.html HTTP/1.1\r\nRange: " + range + "\r\n\r\n"))
+          .contains("Content-Range: bytes 3-3/4\r\n", "Content-Length: 1\r\n")
+          .endsWith("\r\n\r\ny");
+    }
+  }
+
+  @Test
+  public void unsatisfiableRange() throws Exception {
+    for (String range :
+        new String[] {
+          "bytes=4-", "bytes=-0", "bytes=999999999999-", "bytes=9223372036854775808-"
+        }) {
+      assertThat(execute("GET /a.html HTTP/1.1\r\nRange: " + range + "\r\n\r\n"))
+          .startsWith("HTTP/1.1 416 Range Not Satisfiable\r\n")
+          .contains("Content-Range: bytes */4\r\n", "Content-Length: 0\r\n")
+          .endsWith("\r\n\r\n");
+    }
+    Files.writeString(new File(baseDir, "html/empty").toPath(), "");
+    assertThat(execute("GET /empty HTTP/1.1\r\nRange: bytes=0-\r\n\r\n"))
+        .startsWith("HTTP/1.1 416")
+        .contains("Content-Range: bytes */0\r\n");
+  }
+
+  @Test
+  public void ignoreInvalidAndUnsupportedRanges() throws Exception {
+    for (String range :
+        new String[] {"bytes=2-1", "bytes=-", "bytes=abc-", "items=1-2", "bytes=0-1,3-3"}) {
+      assertThat(execute("GET /a.html HTTP/1.1\r\nRange: " + range + "\r\n\r\n"))
+          .startsWith("HTTP/1.1 200 OK")
+          .doesNotContain("Content-Range:")
+          .endsWith("\r\n\r\nbody");
+    }
+    assertThat(execute("HEAD /a.html HTTP/1.1\r\nRange: bytes=1-\r\n\r\n"))
+        .startsWith("HTTP/1.1 200 OK")
+        .contains("Accept-Ranges: bytes\r\n", "Content-Length: 4\r\n")
+        .endsWith("\r\n\r\n");
+  }
+
+  @Test
+  public void ifRangeRequiresMatchingLastModified() throws Exception {
+    String request = "GET /a.html HTTP/1.1\r\nRange: bytes=2-\r\nIf-Range: ";
+    assertThat(execute(request + ifModifiedSince(0) + "\r\n\r\n"))
+        .startsWith("HTTP/1.1 206")
+        .endsWith("\r\n\r\ndy");
+    for (String validator : new String[] {ifModifiedSince(-1), ifModifiedSince(1), "\"tag\""}) {
+      assertThat(execute(request + validator + "\r\n\r\n"))
+          .startsWith("HTTP/1.1 200 OK")
+          .endsWith("\r\n\r\nbody");
+    }
+  }
+
+  @Test
+  public void rangeAcrossBuffersWithCachingEnabled() throws Exception {
+    router.cacheSize = 32768;
+    String body = "1234567890".repeat(2000);
+    Files.writeString(new File(baseDir, "html/large.txt").toPath(), body);
+    assertThat(execute("GET /large.txt HTTP/1.1\r\n\r\n")).endsWith(body);
+    assertThat(execute("GET /large.txt HTTP/1.1\r\nRange: bytes=13-17001\r\n\r\n"))
+        .contains("Content-Length: 16989\r\n")
+        .endsWith("\r\n\r\n" + body.substring(13, 17002));
+  }
+
+  @Test
   public void firstHeaderIsParsed() throws Exception {
     // 先頭のヘッダーが読み飛ばされず、If-Modified-Sinceにより304になる
     String response =
